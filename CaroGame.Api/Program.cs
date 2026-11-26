@@ -1,41 +1,53 @@
-var builder = WebApplication.CreateBuilder(args);
+using System.Collections.Concurrent;
+using CaroGame.Core;
 
-// Add services to the container.
-// Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
+var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddOpenApi();
 
 var app = builder.Build();
 
-// Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
 }
 
-app.UseHttpsRedirection();
+var games = new ConcurrentDictionary<Guid, Game>();
 
-var summaries = new[]
+app.MapPost("/games", () =>
 {
-    "Freezing", "Bracing", "Chilly", "Cool", "Mild", "Warm", "Balmy", "Hot", "Sweltering", "Scorching"
-};
+    var id = Guid.NewGuid();
+    var game = new Game();
+    games[id] = game;
+    return Results.Created($"/games/{id}", ToDto(id, game));
+});
 
-app.MapGet("/weatherforecast", () =>
+app.MapGet("/games/{id:guid}", (Guid id) =>
+    games.TryGetValue(id, out var game)
+        ? Results.Ok(ToDto(id, game))
+        : Results.NotFound());
+
+app.MapPost("/games/{id:guid}/moves", (Guid id, MoveRequest req) =>
 {
-    var forecast =  Enumerable.Range(1, 5).Select(index =>
-        new WeatherForecast
-        (
-            DateOnly.FromDateTime(DateTime.Now.AddDays(index)),
-            Random.Shared.Next(-20, 55),
-            summaries[Random.Shared.Next(summaries.Length)]
-        ))
-        .ToArray();
-    return forecast;
-})
-.WithName("GetWeatherForecast");
+    if (!games.TryGetValue(id, out var game)) return Results.NotFound();
+
+    return game.Move(req.Row, req.Col)
+        ? Results.Ok(ToDto(id, game))
+        : Results.BadRequest("Invalid move");
+});
 
 app.Run();
 
-record WeatherForecast(DateOnly Date, int TemperatureC, string? Summary)
+static GameDto ToDto(Guid id, Game g)
 {
-    public int TemperatureF => 32 + (int)(TemperatureC / 0.5556);
+    var cells = new int[g.Board.Size][];
+    for (int r = 0; r < g.Board.Size; r++)
+    {
+        cells[r] = new int[g.Board.Size];
+        for (int c = 0; c < g.Board.Size; c++)
+            cells[r][c] = (int)g.Board.Get(r, c);
+    }
+    return new GameDto(id, cells, g.CurrentPlayer.ToString(), g.Status.ToString(), g.Winner.ToString());
 }
+
+record MoveRequest(int Row, int Col);
+record GameDto(Guid Id, int[][] Cells, string CurrentPlayer, string Status, string Winner);
