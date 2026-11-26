@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="CaroGame.Api/CaroGame.Api.csproj" />
+  <Project Path="CaroGame.Core/CaroGame.Core.csproj" />
+  <Project Path="CaroGame.Tests/CaroGame.Tests.csproj" />
+</Solution>
