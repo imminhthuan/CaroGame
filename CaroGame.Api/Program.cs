@@ -1,41 +1,59 @@
+using CaroGame.Api.Data;
+using Microsoft.EntityFrameworkCore;
 using System.Collections.Concurrent;
 using CaroGame.Core;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddOpenApi();
+builder.Services.AddDbContext<CaroDbContext>(o => o.UseSqlite("Data Source=caro.db"));
 
 var app = builder.Build();
+using (var scope = app.Services.CreateScope())
+{
+    scope.ServiceProvider.GetRequiredService<CaroDbContext>().Database.EnsureCreated();
+}
 
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
 }
 
-var games = new ConcurrentDictionary<Guid, Game>();
-
-app.MapPost("/games", () =>
+app.MapPost("/games", async (CaroDbContext db) =>
 {
-    var id = Guid.NewGuid();
-    var game = new Game();
-    games[id] = game;
-    return Results.Created($"/games/{id}", ToDto(id, game));
+    var entity = new GameEntity { Id = Guid.NewGuid() };
+    db.Games.Add(entity);
+    await db.SaveChangesAsync();
+    return Results.Created($"/games/{entity.Id}", ToDto(entity.Id, new Game()));
 });
 
-app.MapGet("/games/{id:guid}", (Guid id) =>
-    games.TryGetValue(id, out var game)
-        ? Results.Ok(ToDto(id, game))
-        : Results.NotFound());
-
-app.MapPost("/games/{id:guid}/moves", (Guid id, MoveRequest req) =>
+app.MapGet("/games/{id:guid}", async (Guid id, CaroDbContext db) =>
 {
-    if (!games.TryGetValue(id, out var game)) return Results.NotFound();
+    var entity = await db.Games.Include(g => g.Moves).FirstOrDefaultAsync(g => g.Id == id);
+    return entity is null ? Results.NotFound() : Results.Ok(ToDto(id, Replay(entity)));
+});
 
-    return game.Move(req.Row, req.Col)
-        ? Results.Ok(ToDto(id, game))
-        : Results.BadRequest("Invalid move");
+app.MapPost("/games/{id:guid}/moves", async (Guid id, MoveRequest req, CaroDbContext db) =>
+{
+    var entity = await db.Games.Include(g => g.Moves).FirstOrDefaultAsync(g => g.Id == id);
+    if (entity is null) return Results.NotFound();
+
+    var game = Replay(entity);
+    if (!game.Move(req.Row, req.Col)) return Results.BadRequest("Invalid move");
+
+    entity.Moves.Add(new MoveEntity { Order = entity.Moves.Count + 1, Row = req.Row, Col = req.Col });
+    await db.SaveChangesAsync();
+    return Results.Ok(ToDto(id, game));
 });
 
 app.Run();
+
+static Game Replay(GameEntity entity)
+{
+    var game = new Game();
+    foreach (var m in entity.Moves.OrderBy(m => m.Order))
+        game.Move(m.Row, m.Col);
+    return game;
+}
 
 static GameDto ToDto(Guid id, Game g)
 {
