@@ -1,17 +1,23 @@
 using CaroGame.Api.Data;
 using Microsoft.EntityFrameworkCore;
+using CaroGame.Api.Hubs;
+using Microsoft.AspNetCore.SignalR;
 using System.Collections.Concurrent;
 using CaroGame.Core;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddOpenApi();
 builder.Services.AddDbContext<CaroDbContext>(o => o.UseSqlite("Data Source=caro.db"));
+builder.Services.AddSignalR();
 
 var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
     scope.ServiceProvider.GetRequiredService<CaroDbContext>().Database.EnsureCreated();
 }
+app.UseDefaultFiles();
+app.UseStaticFiles();
+app.MapHub<GameHub>("/gamehub");
 
 if (app.Environment.IsDevelopment())
 {
@@ -32,7 +38,7 @@ app.MapGet("/games/{id:guid}", async (Guid id, CaroDbContext db) =>
     return entity is null ? Results.NotFound() : Results.Ok(ToDto(id, Replay(entity)));
 });
 
-app.MapPost("/games/{id:guid}/moves", async (Guid id, MoveRequest req, CaroDbContext db) =>
+app.MapPost("/games/{id:guid}/moves", async (Guid id, MoveRequest req, CaroDbContext db, IHubContext<GameHub> hub) =>
 {
     var entity = await db.Games.Include(g => g.Moves).FirstOrDefaultAsync(g => g.Id == id);
     if (entity is null) return Results.NotFound();
@@ -42,7 +48,10 @@ app.MapPost("/games/{id:guid}/moves", async (Guid id, MoveRequest req, CaroDbCon
 
     entity.Moves.Add(new MoveEntity { Order = entity.Moves.Count + 1, Row = req.Row, Col = req.Col });
     await db.SaveChangesAsync();
-    return Results.Ok(ToDto(id, game));
+
+        var dto = ToDto(id, game);
+    await hub.Clients.Group(id.ToString()).SendAsync("GameUpdated", dto);
+    return Results.Ok(dto);
 });
 
 app.Run();

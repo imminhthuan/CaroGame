@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Cờ Caro</title>
+<style>
+  body { font-family: sans-serif; margin: 20px; }
+  #board { display: grid; grid-template-columns: repeat(15, 32px); gap: 1px; background: #999; width: max-content; margin-top: 12px; }
+  .cell { width: 32px; height: 32px; background: #fff; display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 18px; cursor: pointer; }
+  .X { color: #d33; }
+  .O { color: #36c; }
+</style>
+</head>
+<body>
+<h2>Cờ Caro</h2>
+<button id="new">Ván mới</button>
+<input id="gid" size="40" placeholder="ID ván">
+<button id="join">Vào ván</button>
+<p id="status"></p>
+<div id="board"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
+<script>
+let gameId = null;
+const conn = new signalR.HubConnectionBuilder().withUrl("/gamehub").withAutomaticReconnect().build();
+conn.on("GameUpdated", render);
+const started = conn.start();
+
+function render(g) {
+  const board = document.getElementById("board");
+  board.innerHTML = "";
+  g.cells.forEach((row, r) => row.forEach((v, c) => {
+    const d = document.createElement("div");
+    d.className = "cell " + (v === 1 ? "X" : v === 2 ? "O" : "");
+    d.textContent = v === 1 ? "X" : v === 2 ? "O" : "";
+    d.onclick = () => move(r, c);
+    board.appendChild(d);
+  }));
+  const s = document.getElementById("status");
+  s.textContent = g.status === "Won" ? g.winner + " thắng!" : g.status === "Draw" ? "Hòa" : "Lượt của: " + g.currentPlayer;
+}
+
+async function openGame(id) {
+  await started;
+  const res = await fetch("/games/" + id);
+  if (!res.ok) { document.getElementById("status").textContent = "Không tìm thấy ván"; return; }
+  await conn.invoke("JoinGame", id);
+  gameId = id;
+  document.getElementById("gid").value = id;
+  render(await res.json());
+}
+
+async function move(row, col) {
+  if (!gameId) return;
+  await fetch("/games/" + gameId + "/moves", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ row, col })
+  });
+}
+
+document.getElementById("new").onclick = async () => {
+  const res = await fetch("/games", { method: "POST" });
+  openGame((await res.json()).id);
+};
+document.getElementById("join").onclick = () => openGame(document.getElementById("gid").value.trim());
+</script>
+</body>
+</html>
