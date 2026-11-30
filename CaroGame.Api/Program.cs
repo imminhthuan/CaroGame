@@ -4,17 +4,37 @@ using CaroGame.Api.Hubs;
 using Microsoft.AspNetCore.SignalR;
 using System.Collections.Concurrent;
 using CaroGame.Core;
+using System.Security.Claims;
+using System.Text;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddOpenApi();
 builder.Services.AddDbContext<CaroDbContext>(o => o.UseSqlite("Data Source=caro.db"));
 builder.Services.AddSignalR();
 
+var jwtKey = builder.Configuration["Jwt:Key"]
+    ?? throw new InvalidOperationException("Missing Jwt:Key");
+
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(o => o.TokenValidationParameters = new TokenValidationParameters
+    {
+        ValidateIssuer = false,
+        ValidateAudience = false,
+        ValidateLifetime = true,
+        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey))
+    });
+builder.Services.AddAuthorization();
+
 var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
     scope.ServiceProvider.GetRequiredService<CaroDbContext>().Database.EnsureCreated();
 }
+app.UseAuthentication();
+app.UseAuthorization();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.MapHub<GameHub>("/gamehub");
@@ -49,12 +69,63 @@ app.MapPost("/games/{id:guid}/moves", async (Guid id, MoveRequest req, CaroDbCon
     entity.Moves.Add(new MoveEntity { Order = entity.Moves.Count + 1, Row = req.Row, Col = req.Col });
     await db.SaveChangesAsync();
 
-        var dto = ToDto(id, game);
+    var dto = ToDto(id, game);
     await hub.Clients.Group(id.ToString()).SendAsync("GameUpdated", dto);
     return Results.Ok(dto);
 });
 
+app.MapPost("/auth/register", async (AuthRequest req, CaroDbContext db) =>
+{
+    var name = req.Username?.Trim() ?? "";
+    if (name.Length == 0 || (req.Password?.Length ?? 0) < 6)
+        return Results.BadRequest("Username required, password at least 6 characters");
+    if (await db.Users.AnyAsync(u => u.Username == name))
+        return Results.Conflict("Username already taken");
+
+    db.Users.Add(new UserEntity
+    {
+        Id = Guid.NewGuid(),
+        Username = name,
+        PasswordHash = BCrypt.Net.BCrypt.HashPassword(req.Password)
+    });
+    await db.SaveChangesAsync();
+    return Results.Created("/me", null);
+});
+
+app.MapPost("/auth/login", async (AuthRequest req, CaroDbContext db) =>
+{
+    var name = req.Username?.Trim() ?? "";
+    var user = await db.Users.FirstOrDefaultAsync(u => u.Username == name);
+    if (user is null || !BCrypt.Net.BCrypt.Verify(req.Password ?? "", user.PasswordHash))
+        return Results.Unauthorized();
+
+    return Results.Ok(new { token = CreateToken(user, jwtKey) });
+});
+
+app.MapGet("/me", (ClaimsPrincipal user) => new
+{
+    Id = user.FindFirstValue(ClaimTypes.NameIdentifier),
+    Name = user.FindFirstValue(ClaimTypes.Name)
+}).RequireAuthorization();
+
 app.Run();
+
+static string CreateToken(UserEntity u, string key)
+{
+    var descriptor = new SecurityTokenDescriptor
+    {
+        Subject = new ClaimsIdentity(new[]
+        {
+            new Claim(ClaimTypes.NameIdentifier, u.Id.ToString()),
+            new Claim(ClaimTypes.Name, u.Username)
+        }),
+        Expires = DateTime.UtcNow.AddHours(8),
+        SigningCredentials = new SigningCredentials(
+            new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key)),
+            SecurityAlgorithms.HmacSha256)
+    };
+    return new JsonWebTokenHandler().CreateToken(descriptor);
+}
 
 static Game Replay(GameEntity entity)
 {
@@ -78,3 +149,5 @@ static GameDto ToDto(Guid id, Game g)
 
 record MoveRequest(int Row, int Col);
 record GameDto(Guid Id, int[][] Cells, string CurrentPlayer, string Status, string Winner);
+
+record AuthRequest(string Username, string Password);
