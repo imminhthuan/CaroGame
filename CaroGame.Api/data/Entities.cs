@@ -5,6 +5,9 @@ public class GameEntity
     public Guid Id { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public List<MoveEntity> Moves { get; set; } = new();
+
+    public Guid? PlayerXId { get; set; }
+    public Guid? PlayerOId { get; set; }
 }
 
 public class MoveEntity

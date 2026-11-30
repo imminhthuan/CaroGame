@@ -13,21 +13,62 @@
 </head>
 <body>
 <h2>Cờ Caro</h2>
-<button id="new">Ván mới</button>
-<input id="gid" size="40" placeholder="ID ván">
-<button id="join">Vào ván</button>
+<div>
+  <input id="u" placeholder="Tên đăng nhập">
+  <input id="p" type="password" placeholder="Mật khẩu (từ 6 ký tự)">
+  <button id="reg">Đăng ký</button>
+  <button id="log">Đăng nhập</button>
+  <span id="who"></span>
+</div>
+<div style="margin-top:12px">
+  <button id="new">Ván mới</button>
+  <input id="gid" size="40" placeholder="ID ván">
+  <button id="join">Vào ván</button>
+</div>
 <p id="status"></p>
 <div id="board"></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
 <script>
-let gameId = null;
+const $ = id => document.getElementById(id);
+let token = sessionStorage.getItem("token"), me = null, gameId = null;
+
 const conn = new signalR.HubConnectionBuilder().withUrl("/gamehub").withAutomaticReconnect().build();
 conn.on("GameUpdated", render);
 const started = conn.start();
 
+async function api(path, method = "GET", body) {
+  const headers = {};
+  if (body) headers["Content-Type"] = "application/json";
+  if (token) headers["Authorization"] = "Bearer " + token;
+  return fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+}
+
+async function loadMe() {
+  me = null;
+  if (token) {
+    const r = await api("/me");
+    if (r.ok) me = await r.json();
+    else { token = null; sessionStorage.removeItem("token"); }
+  }
+  $("who").textContent = me ? "Đăng nhập: " + me.name : "Chưa đăng nhập";
+}
+
+async function auth(register) {
+  const body = { username: $("u").value, password: $("p").value };
+  if (register) {
+    const r = await api("/auth/register", "POST", body);
+    if (!r.ok) { alert(await r.text()); return; }
+  }
+  const r = await api("/auth/login", "POST", body);
+  if (!r.ok) { alert("Sai tên hoặc mật khẩu"); return; }
+  token = (await r.json()).token;
+  sessionStorage.setItem("token", token);
+  await loadMe();
+}
+
 function render(g) {
-  const board = document.getElementById("board");
+  const board = $("board");
   board.innerHTML = "";
   g.cells.forEach((row, r) => row.forEach((v, c) => {
     const d = document.createElement("div");
@@ -36,34 +77,42 @@ function render(g) {
     d.onclick = () => move(r, c);
     board.appendChild(d);
   }));
-  const s = document.getElementById("status");
-  s.textContent = g.status === "Won" ? g.winner + " thắng!" : g.status === "Draw" ? "Hòa" : "Lượt của: " + g.currentPlayer;
+  const role = me && g.playerXId === me.id ? "X" : me && g.playerOId === me.id ? "O" : "khán giả";
+  const turn = g.status === "Won" ? g.winner + " thắng!" : g.status === "Draw" ? "Hòa"
+             : g.playerOId ? "Lượt của: " + g.currentPlayer : "Đang chờ người chơi thứ hai...";
+  $("status").textContent = "Bạn là: " + role + " | " + turn;
 }
 
 async function openGame(id) {
   await started;
-  const res = await fetch("/games/" + id);
-  if (!res.ok) { document.getElementById("status").textContent = "Không tìm thấy ván"; return; }
+  const res = await api("/games/" + id);
+  if (!res.ok) { $("status").textContent = "Không tìm thấy ván"; return; }
   await conn.invoke("JoinGame", id);
   gameId = id;
-  document.getElementById("gid").value = id;
+  $("gid").value = id;
+  if (me) {
+    const j = await api("/games/" + id + "/join", "POST");
+    if (j.ok) { render(await j.json()); return; }
+  }
   render(await res.json());
 }
 
 async function move(row, col) {
   if (!gameId) return;
-  await fetch("/games/" + gameId + "/moves", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ row, col })
-  });
+  const r = await api("/games/" + gameId + "/moves", "POST", { row, col });
+  if (r.status === 401) alert("Bạn cần đăng nhập");
+  else if (r.status === 403) alert("Chưa tới lượt bạn, hoặc bạn không phải người chơi");
 }
 
-document.getElementById("new").onclick = async () => {
-  const res = await fetch("/games", { method: "POST" });
-  openGame((await res.json()).id);
+$("reg").onclick = () => auth(true);
+$("log").onclick = () => auth(false);
+$("new").onclick = async () => {
+  if (!me) { alert("Hãy đăng nhập trước"); return; }
+  const r = await api("/games", "POST");
+  openGame((await r.json()).id);
 };
-document.getElementById("join").onclick = () => openGame(document.getElementById("gid").value.trim());
+$("join").onclick = () => openGame($("gid").value.trim());
+loadMe();
 </script>
 </body>
 </html>

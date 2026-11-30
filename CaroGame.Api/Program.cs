@@ -44,35 +44,54 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();
 }
 
-app.MapPost("/games", async (CaroDbContext db) =>
+app.MapPost("/games", async (ClaimsPrincipal user, CaroDbContext db) =>
 {
-    var entity = new GameEntity { Id = Guid.NewGuid() };
+    var entity = new GameEntity { Id = Guid.NewGuid(), PlayerXId = GetUserId(user) };
     db.Games.Add(entity);
     await db.SaveChangesAsync();
-    return Results.Created($"/games/{entity.Id}", ToDto(entity.Id, new Game()));
-});
+    return Results.Created($"/games/{entity.Id}", ToDto(entity, new Game()));
+}).RequireAuthorization();
 
 app.MapGet("/games/{id:guid}", async (Guid id, CaroDbContext db) =>
 {
     var entity = await db.Games.Include(g => g.Moves).FirstOrDefaultAsync(g => g.Id == id);
-    return entity is null ? Results.NotFound() : Results.Ok(ToDto(id, Replay(entity)));
+    return entity is null ? Results.NotFound() : Results.Ok(ToDto(entity, Replay(entity)));
 });
 
-app.MapPost("/games/{id:guid}/moves", async (Guid id, MoveRequest req, CaroDbContext db, IHubContext<GameHub> hub) =>
+app.MapPost("/games/{id:guid}/join", async (Guid id, ClaimsPrincipal user, CaroDbContext db, IHubContext<GameHub> hub) =>
+{
+    var entity = await db.Games.Include(g => g.Moves).FirstOrDefaultAsync(g => g.Id == id);
+    if (entity is null) return Results.NotFound();
+
+    var me = GetUserId(user);
+    if (entity.PlayerXId == me || entity.PlayerOId == me) return Results.Ok(ToDto(entity, Replay(entity)));
+    if (entity.PlayerOId is not null) return Results.Conflict("Game is full");
+
+    entity.PlayerOId = me;
+    await db.SaveChangesAsync();
+    var dto = ToDto(entity, Replay(entity));
+    await hub.Clients.Group(id.ToString()).SendAsync("GameUpdated", dto);
+    return Results.Ok(dto);
+}).RequireAuthorization();
+
+app.MapPost("/games/{id:guid}/moves", async (Guid id, MoveRequest req, ClaimsPrincipal user, CaroDbContext db, IHubContext<GameHub> hub) =>
 {
     var entity = await db.Games.Include(g => g.Moves).FirstOrDefaultAsync(g => g.Id == id);
     if (entity is null) return Results.NotFound();
 
     var game = Replay(entity);
+    var expected = game.CurrentPlayer == Player.X ? entity.PlayerXId : entity.PlayerOId;
+    if (expected is null || expected != GetUserId(user))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+
     if (!game.Move(req.Row, req.Col)) return Results.BadRequest("Invalid move");
 
     entity.Moves.Add(new MoveEntity { Order = entity.Moves.Count + 1, Row = req.Row, Col = req.Col });
     await db.SaveChangesAsync();
-
-    var dto = ToDto(id, game);
+    var dto = ToDto(entity, game);
     await hub.Clients.Group(id.ToString()).SendAsync("GameUpdated", dto);
     return Results.Ok(dto);
-});
+}).RequireAuthorization();
 
 app.MapPost("/auth/register", async (AuthRequest req, CaroDbContext db) =>
 {
@@ -135,7 +154,9 @@ static Game Replay(GameEntity entity)
     return game;
 }
 
-static GameDto ToDto(Guid id, Game g)
+static Guid GetUserId(ClaimsPrincipal u) => Guid.Parse(u.FindFirstValue(ClaimTypes.NameIdentifier)!);
+
+static GameDto ToDto(GameEntity e, Game g)
 {
     var cells = new int[g.Board.Size][];
     for (int r = 0; r < g.Board.Size; r++)
@@ -144,10 +165,11 @@ static GameDto ToDto(Guid id, Game g)
         for (int c = 0; c < g.Board.Size; c++)
             cells[r][c] = (int)g.Board.Get(r, c);
     }
-    return new GameDto(id, cells, g.CurrentPlayer.ToString(), g.Status.ToString(), g.Winner.ToString());
+    return new GameDto(e.Id, cells, g.CurrentPlayer.ToString(), g.Status.ToString(),
+        g.Winner.ToString(), e.PlayerXId, e.PlayerOId);
 }
 
 record MoveRequest(int Row, int Col);
-record GameDto(Guid Id, int[][] Cells, string CurrentPlayer, string Status, string Winner);
+record GameDto(Guid Id, int[][] Cells, string CurrentPlayer, string Status, string Winner, Guid? PlayerXId, Guid? PlayerOId);
 
 record AuthRequest(string Username, string Password);
